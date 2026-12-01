@@ -421,8 +421,12 @@ public partial class MainWindow : Window
     }
 
     /// <summary>A server connection with the login typed in the window (call on the window's thread).</summary>
-    ServerClient NewClient() => new(_server!, UsernameBox.Text?.Trim() ?? "", PasswordBox.Text ?? "",
-        clientInfo: Agreed ? ClientInfo.Read(_server!.Collect, _settings.InstallId) : null);
+    ServerClient NewClient()
+    {
+        ClientInfo.GameContext ??= GameInfoValue;
+        return new(_server!, UsernameBox.Text?.Trim() ?? "", PasswordBox.Text ?? "",
+            clientInfo: Agreed ? ClientInfo.Read(_server!.Collect, _settings.InstallId) : null);
+    }
 
     /// <summary>The player agreed to everything this server collects (at the login window); otherwise nothing is sent.</summary>
     bool Agreed => _server is not null && _settings.CollectAgreedServer == _server.ServerUrl.ToString()

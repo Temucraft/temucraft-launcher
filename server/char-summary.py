@@ -98,6 +98,10 @@ def settings():
         "TICKET_SAME_IP": "1",
         "TICKET_LOGIN_RATE": "5/600",
         "TICKET_IP_RATE": "20/600",
+        # launcher facts for game masters (.pinfo): 1 = keep the newest the player's launcher sent with its consent
+        # (X-Temucraft-launcherVersion, -os, -game, -hdModels, -crashHelper) per game account in AUTH_DB's
+        # temucraft_launcher_info (made by mod-temucraft; the DB user needs INSERT and UPDATE on that table only)
+        "LAUNCHER_INFO": "1",
     }
     path = os.environ.get("CHAR_SUMMARY_ENV", DEFAULT_ENV)
     if os.path.isfile(path):
@@ -549,6 +553,40 @@ def current_print(db, cfg):
     return of
 
 
+# header (after X-Temucraft-) -> column of temucraft_launcher_info, longest value kept
+LAUNCHER_INFO_COLUMNS = {"launcherVersion": ("launcher_version", 32), "os": ("os", 128), "game": ("game", 16),
+                         "hdModels": ("hd_models", 32), "crashHelper": ("crash_helper", 32)}
+
+
+def launcher_info_of(environ):
+    """The launcher facts in this request's headers (only those the player's launcher sends with consent)."""
+    out = {}
+    for header, (column, longest) in LAUNCHER_INFO_COLUMNS.items():
+        raw = environ.get("HTTP_X_TEMUCRAFT_" + header.upper(), "")
+        value = urllib.parse.unquote(raw).strip()
+        value = "".join(ch for ch in value if ch.isprintable())[:longest]
+        if value:
+            out[column] = value
+    return out
+
+
+def record_launcher_info(db, cfg, account_id, environ):
+    """Keeps the newest launcher facts of a game account for .pinfo. Never stops the summary."""
+    if not on(cfg.get("LAUNCHER_INFO", "1")):
+        return
+    values = launcher_info_of(environ)
+    if not values:
+        return
+    try:
+        columns = ["account_id", *values.keys()]
+        updates = ", ".join(f"`{c}` = VALUES(`{c}`)" for c in values) + ", `updated` = UNIX_TIMESTAMP()"
+        query(db, f"INSERT INTO `{auth_db(cfg)}`.temucraft_launcher_info ({', '.join(f'`{c}`' for c in columns)}, `updated`) "
+                  f"VALUES ({marks(columns)}, UNIX_TIMESTAMP()) ON DUPLICATE KEY UPDATE {updates}",
+              (account_id, *values.values()))
+    except Exception as error:   # no table yet, or the user may only read: the summary still answers
+        print(f"char-summary: launcher info not kept: {type(error).__name__}: {error}", file=sys.stderr)
+
+
 def build_for_ticket(ticket, ip, cfg):
     """(status, body): the summary of the ticket's account, or 403 when the ticket doesn't work."""
     tickets = Tickets(cfg["TICKET_DB"])
@@ -561,6 +599,7 @@ def build_for_ticket(ticket, ip, cfg):
             if error.reason == "banned":
                 print(f"char-summary: ticket of a banned account or IP ended ({ip})", file=sys.stderr)
             return "403 Forbidden", {"error": "ticket", "reason": error.reason}
+        record_launcher_info(db, cfg, account_id, os.environ)
         return "200 OK", summary_of(db, cfg, [account_id], realms_of(cfg))
     finally:
         db.close()
@@ -655,6 +694,12 @@ def self_test():
     assert realms_of({"REALMS": "1:acore_characters:acore_world, 3:acore_ptr_characters, 4:bad;name, x:y"}) == \
         [(1, "acore_characters", "acore_world"), (3, "acore_ptr_characters", "acore_world")]
     ticket_self_test()
+    env = {"HTTP_X_TEMUCRAFT_OS": "Windows%2011%20(build%2026100)", "HTTP_X_TEMUCRAFT_GAME": "PTR",
+           "HTTP_X_TEMUCRAFT_HDMODELS": "on%20(10%20of%2012)", "HTTP_X_TEMUCRAFT_LAUNCHERVERSION": "1.5.3",
+           "HTTP_X_TEMUCRAFT_CRASHHELPER": "x" * 50 + "%0A", "HTTP_X_TEMUCRAFT_MAC": "02:50"}
+    info = launcher_info_of(env)
+    assert info == {"launcher_version": "1.5.3", "os": "Windows 11 (build 26100)", "game": "PTR",
+                    "hd_models": "on (10 of 12)", "crash_helper": "x" * 32}, info
     print("char-summary self-test: ok")
 
 

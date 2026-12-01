@@ -61,8 +61,9 @@ for a login`), and `NAV_SHOW_URL=0` hides the address under it.
 
 **Knowing who connects.** The server's owner can have the launcher send information about the player's PC: its
 version, the operating system with version and build, a random ID for the install, the computer's name, the operating
-system username, the MAC addresses, the local IP addresses, time zone, language and hardware. The launcher's version,
-the operating system (version and build) and the install ID are sent to every server unless `COLLECT=none`; the rest
+system username, the MAC addresses, the local IP addresses, time zone, language and hardware, and which game is picked
+(Live or PTR), whether HD character models are on and the crash helper's version. The launcher's version, the operating
+system (version and build), the install ID and the three game items are sent to every server unless `COLLECT=none`; the rest
 only when `COLLECT` in `launcher.env` lists it (`all` for everything). Every server also sees the public IP address. The login window shows what any server might collect, what this one collects
 and the owner's own words (`COLLECT_NOTE`) before anything is sent, each item tagged "(Default)" or "(Enabled in
 <`SERVER_NAME`>)", and logging in is agreeing to it; if the list
@@ -72,6 +73,9 @@ login (manifest.json) as a CSV line with the time, the public IP (IPv4 or IPv6),
 one column per item; `server/clients-csv.py` writes a readable copy with a header row, starting with the code and its
 description (200 OK, 401 Unauthorized...), then operating system, unique ID, public IP, local IP, username and MAC
 (`--last`: the newest line per install).
+The character summary request (`server/char-summary.py`, with a character ticket) also keeps the newest launcher
+version, operating system, game, HD models and crash helper version per game account in the auth database's
+`temucraft_launcher_info` (`LAUNCHER_INFO=1`), so game masters see them in the worldserver's `.pinfo` (mod-temucraft).
 
 **The server decides what it wants to.** `launcher-policy.json` next to the manifest can set any launcher setting.
 Each entry is `{"value": ..., "enforce": true|false}` (a bare value means "recommended"). An enforced setting is set by

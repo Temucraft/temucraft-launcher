@@ -29,6 +29,9 @@ public static class ClientInfo
         ("timezone", "Your time zone"),
         ("language", "Your system language"),
         ("hardware", "Your processor and memory"),
+        ("game", "Which game you play: Live or PTR"),
+        ("hdModels", "Whether HD character models are on"),
+        ("crashHelper", "The crash helper's version, if it is installed"),
     ];
 
     /// <summary>
@@ -36,7 +39,13 @@ public static class ClientInfo
     /// the operating system with version and build, and the random install ID. Every server also sees the public IP
     /// address and answers with a code (let in or not); the login window says so.
     /// </summary>
-    public static readonly IReadOnlyList<string> Defaults = ["launcherVersion", "os", "installId"];
+    public static readonly IReadOnlyList<string> Defaults = ["launcherVersion", "os", "installId", "game", "hdModels", "crashHelper"];
+
+    /// <summary>
+    /// The game items (game, hdModels, crashHelper) depend on the window's picks (Live or PTR, the Character models
+    /// card, the game folder): the app sets this to read them. Unset (tests, tools): those items are left out.
+    /// </summary>
+    public static Func<string, string?>? GameContext { get; set; }
 
     /// <summary>The items a server may add on top of <see cref="Defaults"/>.</summary>
     public static IEnumerable<(string Key, string Description)> Optional => Items.Where(i => !Defaults.Contains(i.Key));
@@ -83,6 +92,7 @@ public static class ClientInfo
                     "timezone" => TimeZoneInfo.Local.Id,
                     "language" => CultureInfo.CurrentUICulture.Name,
                     "hardware" => $"{Environment.ProcessorCount} threads, {Math.Round(GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / (double)(1L << 30))} GB memory",
+                    "game" or "hdModels" or "crashHelper" => GameContext?.Invoke(key),
                     _ => null,
                 };
                 if (!string.IsNullOrEmpty(value)) values[key] = value;
@@ -112,7 +122,8 @@ public static class ClientInfo
         "launcherVersion" => "Launcher version (Temucraft)", "os" => "Operating system", "installId" => "Install ID",
         "computerName" => "Computer name", "osUser" => "Operating system username", "mac" => "MAC addresses",
         "localIp" => "Local IP addresses", "timezone" => "Time zone", "language" => "System language",
-        "hardware" => "Processor and memory", _ => key,
+        "hardware" => "Processor and memory", "game" => "Game (Live or PTR)", "hdModels" => "HD character models",
+        "crashHelper" => "Crash helper version", _ => key,
     };
 
     /// <summary>Adapters with something to report, as "Name: a, b | Other: c" (adapters with nothing are left out).</summary>
