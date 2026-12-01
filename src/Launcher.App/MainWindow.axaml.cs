@@ -1696,11 +1696,27 @@ public partial class MainWindow : Window
         DebugBadge.Background = new SolidColorBrush(Color.Parse(debugOn ? "#1F3A12" : "#3A1412"));
     }
 
+    /// <summary>The other game version's folder when it holds a game and is a folder of its own (call on the window's
+    /// thread); null otherwise.</summary>
+    string? OtherInstall(string? wowFolder)
+    {
+        string mine = wowFolder ?? Folder, other = IsPtr ? LiveFolder : PtrFolder;
+        if (mine.Length == 0 || other.Length == 0) return null;
+        try
+        {
+            if (GameVersions.Overlap(mine, other) || !GameFolder.LooksLikeClient(other)) return null;
+        }
+        catch (Exception e) when (e is ArgumentException or IOException or NotSupportedException) { return null; }
+        return other;
+    }
+
     async Task InstallAsync(ServerClient client, IReadOnlyList<PlannedFile> outdated, string? wowFolder, CancellationToken token)
     {
         HashCache cache = HashCache.Load(_cacheFile);
         // the list is made of controls: built on the window's thread (this runs in the background)
         Dictionary<PlannedFile, DownloadRow> rows = await Dispatcher.UIThread.InvokeAsync(() => StartDownloadList(outdated));
+        // the player's other install (the PTR's for Live, Live's for the PTR): a file it already has is linked or copied
+        string? otherInstall = await Dispatcher.UIThread.InvokeAsync(() => OtherInstall(wowFolder));
         DownloadRow? currentRow = null;
         try
         {
@@ -1745,7 +1761,7 @@ public partial class MainWindow : Window
                                       + $"  {Steady(Words.ShortSize(p.Done), 9)} / {Words.ShortSize(p.Total)}{rate}" + (left.Trim().Length > 0 ? $"  ·  {left}" : "");
                     ToolTip.SetTip(Progress, $"{Words.ShortSize(done)} / {Words.Size(total)}");
                 }),
-                token: token);
+                token: token, otherInstall: otherInstall);
             if (result.Copied > 0)
                 Log($"{Words.Files(result.Copied)} ({Words.Size(result.BytesCopied)}) copied from your own disk instead of downloaded");
             // after the queued file updates: the last file is done too

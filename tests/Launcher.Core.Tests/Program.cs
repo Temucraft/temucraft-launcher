@@ -86,6 +86,7 @@ List<(string Name, Func<Task> Body)> tests =
     ("Character login: asks once, Not now until restart, a dropped ticket asks again once", CharacterLoginFlow),
     ("Character login: the server's answers, and the request the launcher sends", CharacterLoginAnswers),
     ("Launcher versions: only a higher version is offered or downloaded; the progress words change 4 times a second", LauncherVersionRules),
+    ("A file the other install (Live / PTR) already has is linked or copied, not downloaded", OtherInstallReused),
 ];
 
 static void Check(bool ok, string what) { if (!ok) throw new Exception(what); }
@@ -1347,6 +1348,40 @@ static async Task LocaleFileCopiedFromOtherLocale()
     string frTarget = Path.Combine(wow, "Data", "frFR", "lichking-locale-frFR.MPQ");
     await UpdateInstaller.InstallAsync(client2, [new PlannedFile(fr, frTarget)], HashCache.Load(Path.Combine(TempDir(), "c2.json")), wow);
     Assert(server2.Requests.Count == 1 && File.ReadAllBytes(frTarget).SequenceEqual(other), "a different file was copied");
+}
+
+static async Task OtherInstallReused()
+{
+    byte[] data = RandomNumberGenerator.GetBytes(120_000), exeData = RandomNumberGenerator.GetBytes(50_000);
+    string live = TempDir(), ptr = TempDir();
+    Directory.CreateDirectory(Path.Combine(ptr, "Data"));
+    File.WriteAllBytes(Path.Combine(ptr, "Data", "patch-0.MPQ"), data);   // the PTR got it first
+    File.WriteAllBytes(Path.Combine(ptr, "Wow.exe"), exeData);
+    FakeServer server = new(new() { ["files/Data/patch-0.MPQ"] = data, ["files/Wow.exe"] = exeData });
+    using ServerClient client = new(ServerSettings.Parse(["SERVER_URL=https://f.example/"]), "u", "p", server);
+    ManifestFile mpq = File1("Data/patch-0.MPQ", data), exe = File1("Wow.exe", exeData);
+    string target = Path.Combine(live, "Data", "patch-0.MPQ"), exeTarget = Path.Combine(live, "Wow.exe");
+    UpdateInstaller.Result result = await UpdateInstaller.InstallAsync(client, [new PlannedFile(mpq, target), new PlannedFile(exe, exeTarget)],
+        HashCache.Load(Path.Combine(TempDir(), "cache.json")), live, otherInstall: ptr);
+    Check(server.Requests.Count == 0 && result.Copied == 2 && result.Downloaded == 0, "downloaded instead of reused: " + string.Join(",", server.Requests));
+    Check(File.ReadAllBytes(target).SequenceEqual(data) && File.ReadAllBytes(exeTarget).SequenceEqual(exeData), "the same files");
+    // the MPQ is a hard link (one file, two names: replacing one never changes the other), Wow.exe a copy of its own
+    File.WriteAllBytes(Path.Combine(ptr, "Wow.exe"), RandomNumberGenerator.GetBytes(10));
+    Check(File.ReadAllBytes(exeTarget).SequenceEqual(exeData), "Wow.exe is a copy, not a link");
+    if (!OperatingSystem.IsWindows())
+    {
+        string stat = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("stat", $"-c %h \"{target}\"") { RedirectStandardOutput = true })!.StandardOutput.ReadToEnd().Trim();
+        Check(stat == "2", "the MPQ is linked (2 names): " + stat);
+    }
+
+    // a different file under the same name in the other install is never taken
+    string live2 = TempDir();
+    byte[] newer = RandomNumberGenerator.GetBytes(120_000);
+    FakeServer server2 = new(new() { ["files/Data/patch-0.MPQ"] = newer });
+    using ServerClient client2 = new(ServerSettings.Parse(["SERVER_URL=https://f.example/"]), "u", "p", server2);
+    await UpdateInstaller.InstallAsync(client2, [new PlannedFile(File1("Data/patch-0.MPQ", newer), Path.Combine(live2, "Data", "patch-0.MPQ"))],
+        HashCache.Load(Path.Combine(TempDir(), "c2.json")), live2, otherInstall: ptr);
+    Check(server2.Requests.Count == 1 && File.ReadAllBytes(Path.Combine(live2, "Data", "patch-0.MPQ")).SequenceEqual(newer), "a different file was reused");
 }
 
 static async Task ChangedSourceIsDownloaded()

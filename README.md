@@ -147,6 +147,12 @@ shows "There's an update". On a server without versions the SHA-256 decides, as 
 (percent, MB, speed) change at most 4 times a second, with the speed averaged over the last 3 seconds; the bar follows
 every step.
 
+**Files the other install already has (1.5.3).** Before downloading a file for Live, the launcher looks at the same
+path in the PTR folder (and for the PTR, in the Live folder): when it is exactly the manifest's file (size and
+SHA-256), an MPQ under `Data` is hard linked when both folders are on the same drive (one file on disk, two names;
+the launcher only ever replaces such files, never writes into them), anything else is copied. So a patch that goes
+from the PTR to Live is never downloaded twice, and nothing has to be moved by hand.
+
 **Releasing a launcher safely.** `upload.py files` (used by "10 - Build and release" and "4 - Upload release") prints
 the version it releases and stops before sending anything when the Windows launcher has the server's version but is a
 different file (raise `<Version>` in `src/Launcher.App/Launcher.App.csproj` and build again), or is older than the
