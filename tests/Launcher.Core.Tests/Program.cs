@@ -5,6 +5,7 @@ using Launcher.Core;
 
 // A small test runner (no test framework needed): each test throws on failure.
 int failed = 0;
+SelfCheck.RetryWait = TimeSpan.Zero;   // the automatic second try after a checksum mismatch waits 5 s in the launcher
 List<(string Name, Func<Task> Body)> tests =
 [
     ("Manifest round-trips and lists locales", ManifestRoundTrip),
@@ -84,6 +85,7 @@ List<(string Name, Func<Task> Body)> tests =
     ("Character ticket: saved encrypted for one server, never in plain text, cleared", CharacterTicketSaved),
     ("Character login: asks once, Not now until restart, a dropped ticket asks again once", CharacterLoginFlow),
     ("Character login: the server's answers, and the request the launcher sends", CharacterLoginAnswers),
+    ("Launcher versions: only a higher version is offered or downloaded; the progress words change 4 times a second", LauncherVersionRules),
 ];
 
 static void Check(bool ok, string what) { if (!ok) throw new Exception(what); }
@@ -1910,6 +1912,62 @@ static async Task SelfUpdateFreshManifest()
         Check((await File.ReadAllBytesAsync(exe)).SequenceEqual(v152), "fell back to the last check's manifest");
     }
     finally { try { Directory.Delete(dir, true); } catch (IOException) { } }
+}
+
+static async Task LauncherVersionRules()
+{
+    Check(LauncherVersion.Parse("1.5.3") == new Version(1, 5, 3) && LauncherVersion.Parse("v1.5.3.0") == new Version(1, 5, 3)
+          && LauncherVersion.Parse("1.5.2+c3601acf") == new Version(1, 5, 2) && LauncherVersion.Parse("2") == new Version(2, 0, 0)
+          && LauncherVersion.Parse("") is null && LauncherVersion.Parse("abc") is null, "parsing");
+    Check(LauncherVersion.IsNewer("1.5.3", "1.5.2") && !LauncherVersion.IsNewer("1.5.2", "1.5.2") && !LauncherVersion.IsNewer("1.5.1", "1.5.2")
+          && LauncherVersion.IsNewer("1.10.0", "1.9.9") && !LauncherVersion.IsNewer(null, "1.5.2"), "higher only");
+
+    string dir = TempDir(), exe = Path.Combine(dir, "TemucraftLauncher.exe");
+    try
+    {
+        byte[] mine = "the running launcher"u8.ToArray(), rebuilt = RandomNumberGenerator.GetBytes(10_000);
+        await File.WriteAllBytesAsync(exe, mine);
+        ManifestFile same = File1("TemucraftLauncher.exe", rebuilt);
+        same.Version = "1.5.2";
+        Manifest m = new() { Launchers = { [Manifest.ThisPlatform] = same } };
+        Check(!await SelfCheck.NewerOnServerAsync(m, "1.5.2", exe), "a rebuild with the same version (other SHA) is not an update");
+        same.Version = "1.5.3";
+        Check(await SelfCheck.NewerOnServerAsync(m, "1.5.2", exe) && !await SelfCheck.NewerOnServerAsync(m, "1.5.3", exe), "a higher version is");
+        same.Version = null;
+        Check(await SelfCheck.NewerOnServerAsync(m, "1.5.2", exe), "an older server without versions: the SHA decides");
+        Check(Manifest.Parse(m.ToJson()).Launcher!.Version is null && !m.ToJson().Contains("\"version\": null"), "no version written when unknown");
+        same.Version = "1.5.3";
+        Check(Manifest.Parse(m.ToJson()).Launcher!.Version == "1.5.3", "the version round-trips");
+
+        // read again right before the download: the server went back to the same version, nothing is downloaded
+        same.Version = "1.5.2";
+        FakeServer server = new(new() { ["files/TemucraftLauncher.exe"] = rebuilt, ["manifest.json"] = System.Text.Encoding.UTF8.GetBytes(m.ToJson()) });
+        using ServerClient client = new(ServerSettings.Parse(["SERVER_URL=https://f.example/"]), "u", "p", server);
+        bool upToDate = false;
+        try { await SelfCheck.UpdateAsync(client, m, null, CancellationToken.None, exe, t => client.GetManifestAsync(t), runningVersion: "1.5.2"); }
+        catch (LauncherUpToDateException) { upToDate = true; }
+        Check(upToDate && !server.Requests.Contains("files/TemucraftLauncher.exe") && (await File.ReadAllBytesAsync(exe)).SequenceEqual(mine), "same version: not downloaded");
+    }
+    finally { try { Directory.Delete(dir, true); } catch (IOException) { } }
+
+    // the words: at most every 250 ms (and always the first and the last), the speed over the last 3 seconds
+    SelfUpdateProgress line = new();
+    line.Report(0, 100 * 1048576, TimeSpan.Zero);
+    Check(line.TextDue(), "the first report is shown");
+    line.Report(1048576, 100 * 1048576, TimeSpan.FromMilliseconds(100));
+    Check(!line.TextDue(), "100 ms later: not yet");
+    line.Report(2 * 1048576, 100 * 1048576, TimeSpan.FromMilliseconds(260));
+    Check(line.TextDue() && !line.TextDue(), "after 250 ms: once");
+    int shown = 0;
+    for (int ms = 300; ms <= 10_000; ms += 20)   // 50 reports a second for ~10 s
+    {
+        line.Report(2 * 1048576 + (ms - 260) * 8000L, 100 * 1048576, TimeSpan.FromMilliseconds(ms));
+        if (line.TextDue()) shown++;
+    }
+    Check(shown is >= 36 and <= 40, "about 4 a second: " + shown);
+    Check(Math.Abs(line.Speed - 8_000_000) < 50_000, "steady speed: " + line.Speed);
+    line.Report(100 * 1048576, 100 * 1048576, TimeSpan.FromMilliseconds(10_010));
+    Check(line.TextDue(), "the end is always shown");
 }
 
 static Task NewsTags()

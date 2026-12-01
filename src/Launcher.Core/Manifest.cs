@@ -153,6 +153,12 @@ public sealed class ManifestFile
     /// <summary>Lowercase hex SHA-256.</summary>
     public string Sha256 { get; set; } = "";
 
+    /// <summary>Launchers only: the launcher's version ("1.5.3", make-manifest.py reads it from launcher/version.txt).
+    /// A launcher offers an update only when this is higher than its own; null on servers before 1.5.3 (then the
+    /// SHA-256 decides, as before).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Version { get; set; }
+
     public FileCategory Category { get; set; }
 
     /// <summary>For locale files: enUS, deDE...</summary>

@@ -59,16 +59,22 @@ public sealed class LauncherUpdatePrompt
         : null;
 }
 
-/// <summary>The progress line of the launcher download: "45%  ·  12.3 MB / 27.0 MB  ·  4.1 MB/s".</summary>
+/// <summary>The progress line of the launcher download: "45%  ·  12.3 MB / 27.0 MB  ·  4.1 MB/s". The bar can follow
+/// every report, but the words change at most 4 times a second (<see cref="TextDue"/>) and the speed is the average of
+/// the last 3 seconds, like the game download's status line, so the numbers can be read instead of blurring.</summary>
 public sealed class SelfUpdateProgress
 {
+    /// <summary>How often the words may change.</summary>
+    public static readonly TimeSpan TextEvery = TimeSpan.FromMilliseconds(250);
+
     readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
-    long _firstDone = -1;
+    readonly SpeedMeter _meter = new(windowSeconds: 3);
+    TimeSpan _lastReport, _textShownAt = TimeSpan.MinValue;
 
     public long Done { get; private set; }
     public long Total { get; private set; }
 
-    /// <summary>Bytes per second since the first report (a resumed download starts its count there); 0 while unknown.</summary>
+    /// <summary>Bytes per second over the last 3 seconds (a resumed download starts its count there); 0 while unknown.</summary>
     public double Speed { get; private set; }
 
     public double Fraction => Total <= 0 ? 0 : Math.Clamp((double)Done / Total, 0, 1);
@@ -80,10 +86,19 @@ public sealed class SelfUpdateProgress
     /// <summary>The same, with the time since the download started (for tests).</summary>
     public void Report(long done, long total, TimeSpan elapsed)
     {
-        if (_firstDone < 0) _firstDone = done;
         Done = done;
         Total = total;
-        Speed = elapsed.TotalSeconds >= 0.5 ? Math.Max(0, done - _firstDone) / elapsed.TotalSeconds : 0;
+        _lastReport = elapsed;
+        Speed = _meter.Add(done, elapsed);
+    }
+
+    /// <summary>Whether the words should be redrawn for the last report: the first one, then at most every
+    /// <see cref="TextEvery"/>, and always at the end. Returns true once per redraw (it remembers the time).</summary>
+    public bool TextDue()
+    {
+        bool due = _textShownAt == TimeSpan.MinValue || _lastReport - _textShownAt >= TextEvery || (Total > 0 && Done >= Total);
+        if (due) _textShownAt = _lastReport;
+        return due;
     }
 
     public string Text()

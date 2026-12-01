@@ -137,7 +137,22 @@ launcher is checked against the manifest, swapped with the running one and start
 `manifest.json` again right before each download try (Update now and Retry), so a release uploaded after the last check
 is downloaded with its own SHA-256 and size; a part of another version is never resumed. A checksum mismatch is tried
 once more by itself (manifest read again, from zero) before the error shows; the log has the expected and the received
-SHA-256 and when the manifest was read.
+SHA-256 and when the manifest was read. Since 1.5.3 the second try waits 5 seconds first (a release may be swapping the
+files right then).
+
+**Only a newer version is an update (1.5.3).** `make-manifest.py` puts each launcher's version in the manifest
+(`"version": "1.5.3"`, from `launcher/<platform>/version.txt`, which `upload.py files` writes from the exe itself).
+A launcher offers an update only when that version is higher than its own, so a rebuild with the same version never
+shows "There's an update". On a server without versions the SHA-256 decides, as before. The update window's words
+(percent, MB, speed) change at most 4 times a second, with the speed averaged over the last 3 seconds; the bar follows
+every step.
+
+**Releasing a launcher safely.** `upload.py files` (used by "10 - Build and release" and "4 - Upload release") prints
+the version it releases and stops before sending anything when the Windows launcher has the server's version but is a
+different file (raise `<Version>` in `src/Launcher.App/Launcher.App.csproj` and build again), or is older than the
+server's; `--force-launcher` sends it anyway. The launcher files are uploaded under a temporary name (`.upload`) and
+`make-manifest.py --pending` renames them into place right before it replaces `manifest.json`, so a launcher opened
+during a release never sees an exe and a manifest that don't match.
 
 ## Play tickets: the game only through the launcher
 

@@ -87,20 +87,23 @@ public static class SpeedLimit
 }
 
 /// <summary>The download speed over the last few seconds, for the status line.</summary>
-public sealed class SpeedMeter
+public sealed class SpeedMeter(double windowSeconds = 5)
 {
     readonly Queue<(long Ticks, long Bytes)> _samples = new();
     readonly Stopwatch _clock = Stopwatch.StartNew();
 
-    /// <summary>Adds the total bytes done so far; returns bytes per second over the last 5 seconds.</summary>
-    public double Add(long totalBytes)
+    /// <summary>Adds the total bytes done so far; returns bytes per second over the last few seconds (5 by default).</summary>
+    public double Add(long totalBytes) => Add(totalBytes, _clock.Elapsed);
+
+    /// <summary>The same, with the time since the download started (for tests).</summary>
+    public double Add(long totalBytes, TimeSpan elapsed)
     {
-        long now = _clock.ElapsedTicks;
+        long now = elapsed.Ticks;
         _samples.Enqueue((now, totalBytes));
-        while (_samples.Count > 2 && now - _samples.Peek().Ticks > 5 * Stopwatch.Frequency) _samples.Dequeue();
+        while (_samples.Count > 2 && now - _samples.Peek().Ticks > windowSeconds * TimeSpan.TicksPerSecond) _samples.Dequeue();
         (long firstTicks, long firstBytes) = _samples.Peek();
-        double seconds = (now - firstTicks) / (double)Stopwatch.Frequency;
-        return seconds < 0.25 ? 0 : (totalBytes - firstBytes) / seconds;
+        double seconds = (now - firstTicks) / (double)TimeSpan.TicksPerSecond;
+        return seconds < 0.25 ? 0 : Math.Max(0, totalBytes - firstBytes) / seconds;
     }
 }
 

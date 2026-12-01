@@ -1264,8 +1264,9 @@ public partial class MainWindow : Window
         {
             if (finished || cts.IsCancellationRequested) return;
             progress.Report(p.Done, p.Total);
-            LauncherUpdateProgress.Value = progress.Fraction;
-            LauncherUpdateProgressText.Text = progress.Text();
+            LauncherUpdateProgress.Value = progress.Fraction;   // the bar follows every report
+            // the words at most 4 times a second, the speed averaged over 3 seconds (like the game download), so they can be read
+            if (progress.TextDue()) LauncherUpdateProgressText.Text = progress.Text();
         });
         string exe;
         try
@@ -1283,6 +1284,16 @@ public partial class MainWindow : Window
             LauncherUpdateProgressText.Text = progress.Total > 0
                 ? string.Format(Translation.T("Stopped at {0}%. Update now carries on from there."), progress.Percent)
                 : Translation.T("Stopped.");
+            return;
+        }
+        catch (LauncherUpToDateException upToDate)
+        {
+            // read again right before the download: the server's launcher isn't newer (a rebuild of the same version)
+            finished = true;
+            Log(upToDate.Message);
+            LauncherUpdateOverlay.IsVisible = false;
+            _launcherPrompt.Offer(LauncherUpdateKind.None, "");
+            LauncherUpdateBadge.IsVisible = false;
             return;
         }
         catch (Exception error)

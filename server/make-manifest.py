@@ -35,6 +35,15 @@ Folder layout (FILES_DIR is the folder SERVER_URL points at):
         addons.json                   [{"name": "...", "description": "...", "repo": "owner/repo", "branch": "main",
                                         "folders": ["Addon"], "required": true}]
 
+launcher/version.txt (or launcher/<platform>/version.txt) holds the launcher's version ("1.5.3"), written by
+upload.py from the release; it goes into each launcher entry as "version", and launchers from 1.5.3 on offer an update
+only when it is higher than their own.
+
+--pending launcher/windows/TemucraftLauncher.exe (repeatable, upload.py passes it): that file's new copy is still at
+<file>.upload. The manifest is built from the new copies, then each one is renamed into place and manifest.json is
+replaced right after, so a launcher that reads the manifest during a release never gets an exe and a manifest that
+don't match.
+
 Hashes are cached in .manifest-cache.json (by size and modified time), so re-running after adding one patch
 doesn't re-read a 16 GB file. Files that were in the previous manifest but are gone now are listed as obsolete, so
 launchers delete them (for example a renamed patch); files you keep elsewhere are never touched.
@@ -144,7 +153,17 @@ def entry(files_dir, path, target, category, cache, locale=None, group=None, opt
     return item
 
 
-def build(files_dir, realmlist, cache):
+def read_version(path):
+    """The launcher version in a version.txt ("1.5.3"); None when the file is missing or isn't a version."""
+    import re
+    if not os.path.isfile(path):
+        return None
+    with open(path, encoding="utf-8-sig") as f:
+        text = f.read().strip()
+    return text if re.fullmatch(r"\d+(\.\d+){1,3}", text) else None
+
+
+def build(files_dir, realmlist, cache, pending=()):
     files = []
 
     patches = os.path.join(files_dir, "patches")
@@ -287,14 +306,28 @@ def build(files_dir, realmlist, cache):
 
     # the launcher for each platform (launcher/<folder>/), by .NET runtime id; "launcher" stays the Windows one for
     # launchers before 1.4, which only read that. An old launcher/TemucraftLauncher.exe still counts as Windows.
+    # a file in `pending` is still at <file>.upload (upload.py renames it after this manifest is built)
+    def newest(path):
+        return path + ".upload" if url_of(files_dir, path) in pending and os.path.isfile(path + ".upload") else path
+
+    launcher_dir = os.path.join(files_dir, "launcher")
+    shared_version = read_version(newest(os.path.join(launcher_dir, "version.txt")))
     launchers = {}
     for rid, folder, name in LAUNCHERS:
-        path = os.path.join(files_dir, "launcher", folder, name)
-        if os.path.isfile(path):
-            launchers[rid] = entry(files_dir, path, name, "base", cache)
+        path = os.path.join(launcher_dir, folder, name)
+        source = newest(path)
+        if os.path.isfile(source):
+            item = entry(files_dir, source, name, "base", cache)
+            item["url"] = url_of(files_dir, path)   # the name it has once the release is in place
+            version = read_version(newest(os.path.join(launcher_dir, folder, "version.txt"))) or shared_version
+            if version:
+                item["version"] = version
+            launchers[rid] = item
     old_exe = os.path.join(files_dir, "launcher", "TemucraftLauncher.exe")
     if "win-x64" not in launchers and os.path.isfile(old_exe):
         launchers["win-x64"] = entry(files_dir, old_exe, "TemucraftLauncher.exe", "base", cache)
+        if shared_version:
+            launchers["win-x64"]["version"] = shared_version
     if launchers:
         manifest["launchers"] = launchers
     if "win-x64" in launchers:
@@ -349,6 +382,9 @@ def main():
     parser.add_argument("--realmlist", default=None,
                         help="logon server for realmlist.wtf (keeps the previous manifest's if left out; "
                              "127.0.0.1 the first time)")
+    parser.add_argument("--pending", action="append", default=[],
+                        help="a file (relative to files_dir) whose new copy is still at <file>.upload: built from that, "
+                             "then renamed into place right before manifest.json is replaced (upload.py uses it)")
     args = parser.parse_args()
 
     files_dir = os.path.abspath(args.files_dir)
@@ -367,7 +403,11 @@ def main():
     # the launcher writes realmlist.wtf into every installed locale from this, so it is never left empty
     realmlist = args.realmlist if args.realmlist is not None else (previous or {}).get("realmlist") or "127.0.0.1"
 
-    manifest = build(files_dir, realmlist, cache)
+    pending = {p.replace(os.sep, "/").strip("/") for p in args.pending}
+    for rel in pending:
+        if ".." in rel.split("/"):
+            sys.exit(f"--pending must stay inside {files_dir}: {rel}")
+    manifest = build(files_dir, realmlist, cache, pending)
 
     # Patches, addons and locale files that were handed out before and are gone now: launchers delete them.
     if previous:
@@ -378,6 +418,15 @@ def main():
 
     with open(manifest_path + ".tmp", "w") as f:
         json.dump(manifest, f, indent=2)
+    # the new launcher files into place, then the manifest that names them, one right after the other
+    for rel in sorted(pending):
+        final = os.path.join(files_dir, *rel.split("/"))
+        if os.path.isfile(final + ".upload"):
+            os.replace(final + ".upload", final)
+            moved = cache.pop(os.path.abspath(final + ".upload"), None)
+            if moved:
+                cache[os.path.abspath(final)] = moved   # same size and time after the rename: no second hashing
+            print(f"  in place: {rel}", file=sys.stderr)
     os.replace(manifest_path + ".tmp", manifest_path)
     with open(cache_path, "w") as f:
         json.dump(cache, f)

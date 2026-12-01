@@ -22,6 +22,12 @@ connection. Files under 16 MB go over the already open connection instead, since
 are gone locally, except hidden files and, for `server`, *.conf, *.log and the logs/ and data/ folders. For `files`,
 files under options/ that are gone locally are always removed (an option you dropped must leave the manifest);
 --keep-old-options keeps them.
+The launcher files (launcher/) are released safely: before anything is sent, the launcher's version is read from each
+exe and written to launcher/<platform>/version.txt (it goes into the manifest), and the release stops when the
+Windows launcher has the same version as the one on the server but is a different file (bump <Version> in
+Launcher.App.csproj), or an older version (--force-launcher sends it anyway). The new launcher files are uploaded under
+a temporary name and only renamed into place by make-manifest.py, right before the new manifest.json replaces the old,
+so a launcher opened during a release never sees an exe and a manifest that don't match.
 --dry-run shows what would happen. For `server`, PRE_SERVER_CMD / POST_SERVER_CMD run before and
 after (e.g. stop and start the worldserver service).
 """
@@ -275,8 +281,11 @@ def put(client, sftp, path, target, size, already, openssh=None):
         already = 0
 
 
-def sync(client, local, remote, delete, dry, skip=(), server=False, openssh=None, delete_under=(), skip_top=()):
-    """skip_top: top folders of `local` and `remote` left out completely (not sent, not listed, never deleted)."""
+def sync(client, local, remote, delete, dry, skip=(), server=False, openssh=None, delete_under=(), skip_top=(), defer_top=()):
+    """skip_top: top folders of `local` and `remote` left out completely (not sent, not listed, never deleted).
+    defer_top: files under these top folders stay at <file>.upload on the server (not renamed into place); their paths
+    are returned, for make-manifest.py --pending to rename them right before the new manifest goes live."""
+    deferred = []
     sftp = client.open_sftp()
     if openssh and not dry:
         print("Sending big files with the system's sftp (OpenSSH), small ones over the open connection.")
@@ -320,6 +329,9 @@ def sync(client, local, remote, delete, dry, skip=(), server=False, openssh=None
         makedirs(sftp, posixpath.dirname(target), made)
         put(client, sftp, path, target, st.st_size, (have.get(rel + ".upload") or (0, 0))[0], openssh)
         sftp.utime(target + ".upload", (int(st.st_atime), int(st.st_mtime)))
+        if rel.split("/")[0] in defer_top:
+            deferred.append(rel)   # renamed by make-manifest.py together with the new manifest
+            continue
         sftp.posix_rename(target + ".upload", target)
     if pending:
         print(f"  [{sent}/{len(pending)} 100%] done")
@@ -349,12 +361,109 @@ def sync(client, local, remote, delete, dry, skip=(), server=False, openssh=None
     sftp.close()
     print(f"{checked} file(s) checked: {sent} uploaded ({total / 1048576:.1f} MB), {checked - sent} already up to date,"
           f" {removed} deleted" + (" [dry run]" if dry else ""))
+    if deferred:
+        print(f"  {len(deferred)} launcher file(s) wait under a temporary name until the manifest is rebuilt")
+    return deferred
 
 
 PTR_DIR = "ptr"   # the PTR's channel: a folder of the served folder, with its own manifest.json
 
 
-def manifest(client, env, dry, channel=None):
+# (runtime id, folder under launcher/, file name), as in make-manifest.py
+LAUNCHERS = [
+    ("win-x64", "windows", "TemucraftLauncher.exe"),
+    ("linux-x64", "linux", "TemucraftLauncher"),
+    ("osx-x64", "macos-intel", "TemucraftLauncher"),
+    ("osx-arm64", "macos-arm", "TemucraftLauncher"),
+]
+
+
+def exe_version(path):
+    """The launcher's version ("1.5.3") from its file: the FileVersion of TemucraftLauncher.dll's version info inside
+    the single-file launcher (any platform); None when it can't be found."""
+    import re
+    with open(path, "rb") as f:
+        data = f.read()
+    name, key = "TemucraftLauncher.dll".encode("utf-16-le"), "FileVersion".encode("utf-16-le")
+    for m in re.finditer(re.escape("InternalName".encode("utf-16-le")), data):
+        if name not in data[m.end(): m.end() + 120]:
+            continue
+        before = data[max(0, m.start() - 600): m.start()]
+        k = before.rfind(key)
+        if k < 0:
+            continue
+        found = re.search(r"(\d+)\.(\d+)\.(\d+)", before[k + len(key):].decode("utf-16-le", "replace"))
+        if found:
+            return ".".join(found.groups())
+    return None
+
+
+def csproj_version():
+    """<Version> in Launcher.App.csproj (next to this script's folder), or None."""
+    import re
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "Launcher.App", "Launcher.App.csproj")
+    if not os.path.isfile(path):
+        return None
+    with open(path, encoding="utf-8-sig") as f:
+        found = re.search(r"<Version>\s*([\d.]+)\s*</Version>", f.read())
+    return found.group(1) if found else None
+
+
+def version_tuple(text):
+    return tuple(int(x) for x in (text or "0").split(".")[:3]) + (0,) * (3 - len((text or "0").split(".")[:3]))
+
+
+def launcher_release_check(client, env, folder, force):
+    """Before `files` sends anything: writes launcher/<platform>/version.txt from each launcher file, and stops the
+    release when the Windows launcher is the server's version but a different file (or an older version)."""
+    windows = os.path.join(folder, "launcher", "windows", "TemucraftLauncher.exe")
+    if not os.path.isfile(windows):
+        return
+    for _, platform, name in LAUNCHERS:
+        path = os.path.join(folder, "launcher", platform, name)
+        if not os.path.isfile(path):
+            continue
+        version = exe_version(path)
+        if version is None:
+            sys.exit(f"Couldn't read the version of {path}. Build the launcher again (3 - Build launcher).")
+        version_file = os.path.join(folder, "launcher", platform, "version.txt")
+        old = open(version_file, encoding="utf-8").read().strip() if os.path.isfile(version_file) else None
+        if old != version:   # only when it changes, so the upload doesn't send it every time
+            with open(version_file, "w", encoding="utf-8", newline="\n") as f:
+                f.write(version + "\n")
+    local_version = exe_version(windows)
+    project = csproj_version()
+    if project and project != local_version:
+        print(f"Note: Launcher.App.csproj says {project}, but the launcher in {os.path.dirname(windows)} is {local_version}"
+              " (build it again to release the csproj's version).")
+    server_version, server_sha = None, None
+    try:
+        sftp = client.open_sftp()
+        with sftp.open(posixpath.join(env["REMOTE_FILES_DIR"], "manifest.json")) as f:
+            import json
+            remote = json.loads(f.read().decode("utf-8"))
+        sftp.close()
+        item = (remote.get("launchers") or {}).get("win-x64") or remote.get("launcher") or {}
+        server_version, server_sha = item.get("version"), item.get("sha256")
+    except (IOError, OSError, ValueError):
+        pass   # no manifest on the server yet
+    local_sha = sha256_local(windows)
+    same_file = server_sha is not None and server_sha.lower() == local_sha
+    print(f"Launcher: releasing {local_version}" + (f" (the server has {server_version or 'an unversioned launcher'})" if server_sha else "")
+          + (", the same file: nothing new" if same_file else ""), flush=True)
+    if same_file or server_version is None or force:
+        return
+    if local_version == server_version:
+        sys.exit(f"Stopped: the launcher in 5) Release is version {local_version}, the same as the server's, but it is a "
+                 f"different file. Players would not be offered it (only a higher version is an update). Raise <Version> "
+                 f"in 4) Launcher\\src\\Launcher.App\\Launcher.App.csproj and build again, or put back the released exe. "
+                 f"(--force-launcher sends it anyway.)")
+    if version_tuple(local_version) < version_tuple(server_version):
+        sys.exit(f"Stopped: the launcher in 5) Release ({local_version}) is older than the server's ({server_version}). "
+                 f"Build the current launcher first. (--force-launcher sends it anyway.)")
+
+
+def manifest(client, env, dry, channel=None, pending=()):
     files_dir = env.get("REMOTE_FILES_DIR")
     if not files_dir:
         sys.exit("upload.env has no REMOTE_FILES_DIR.")
@@ -372,6 +481,8 @@ def manifest(client, env, dry, channel=None):
     command = f"python3 {shlex.quote(tool)} {shlex.quote(files_dir)}"
     if env.get("REALMLIST"):
         command += f" --realmlist {shlex.quote(env['REALMLIST'])}"
+    for rel in pending:   # new launcher files still at <file>.upload: renamed into place right before the new manifest
+        command += f" --pending {shlex.quote(rel)}"
     run(client, command, dry)
 
 
@@ -382,6 +493,8 @@ def main():
     parser.add_argument("--env", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "upload.env"))
     parser.add_argument("--delete", action="store_true", help="remove files on the VPS that are gone locally")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--force-launcher", action="store_true",
+                        help="files: send the launcher even when it has the server's version but is a different file, or is older")
     parser.add_argument("--keep-old-options", action="store_true",
                         help="files: don't remove options/ files on the VPS that are gone locally (removed by default)")
     args = parser.parse_args()
@@ -403,10 +516,13 @@ def main():
             sync(client, args.folder, remote, args.delete, args.dry_run, openssh=openssh_command(env))
             return
         if args.what == "files":
-            # ptr/ is the PTR's own channel (upload.py ptr): never sent or deleted from here
-            sync(client, args.folder, env["REMOTE_FILES_DIR"], args.delete, args.dry_run, skip={"manifest.json"},
-                 openssh=openssh_command(env), delete_under=() if args.keep_old_options else ("options",), skip_top={PTR_DIR})
-            manifest(client, env, args.dry_run)
+            launcher_release_check(client, env, args.folder, args.force_launcher)
+            # ptr/ is the PTR's own channel (upload.py ptr): never sent or deleted from here. launcher/ files wait under
+            # a temporary name and go into place together with the new manifest
+            pending = sync(client, args.folder, env["REMOTE_FILES_DIR"], args.delete, args.dry_run, skip={"manifest.json"},
+                           openssh=openssh_command(env), delete_under=() if args.keep_old_options else ("options",),
+                           skip_top={PTR_DIR}, defer_top={"launcher"})
+            manifest(client, env, args.dry_run, pending=pending)
         elif args.what == "ptr":
             if os.path.basename(os.path.normpath(args.folder)).lower() != PTR_DIR:
                 sys.exit(f'Give the PTR folder itself (e.g. "F:\\TemuCraft Server\\5) Release\\{PTR_DIR}").')

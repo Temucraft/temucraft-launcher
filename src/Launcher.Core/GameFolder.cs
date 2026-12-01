@@ -278,9 +278,37 @@ public static class CredentialStore
     }
 }
 
+/// <summary>Launcher versions ("1.5.3"): a launcher is offered only when the server's is higher than the running one.</summary>
+public static class LauncherVersion
+{
+    /// <summary>"1.5.3", "v1.5.3", "1.5.3.0" or "1.5.3+c3601ac" as a version with 3 parts; null when it isn't one.</summary>
+    public static Version? Parse(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        string t = text.Trim().TrimStart('v', 'V');
+        int cut = t.IndexOfAny(['+', '-', ' ']);
+        if (cut >= 0) t = t[..cut];
+        if (!Version.TryParse(t.Contains('.') ? t : t + ".0", out Version? v)) return null;
+        return new Version(v.Major, Math.Max(0, v.Minor), Math.Max(0, v.Build));
+    }
+
+    /// <summary>True when <paramref name="server"/> is a version and higher than <paramref name="running"/> (or the
+    /// running one can't be read).</summary>
+    public static bool IsNewer(string? server, string? running) =>
+        Parse(server) is { } s && (Parse(running) is not { } r || s > r);
+}
+
+/// <summary>The server's launcher is not newer than this one any more (read again right before the download).</summary>
+public sealed class LauncherUpToDateException(string version)
+    : Exception($"This launcher ({version}) is already the newest one; there is nothing to update.");
+
 /// <summary>Compares the running launcher with the one the server hands out.</summary>
 public static class SelfCheck
 {
+    /// <summary>How long a self update waits before its one automatic second try after a checksum mismatch (a release
+    /// may be swapping the files on the server right then).</summary>
+    public static TimeSpan RetryWait { get; set; } = TimeSpan.FromSeconds(5);
+
     /// <summary>The launcher's own exe, or null when it isn't running as TemucraftLauncher(.exe) itself: started with
     /// "dotnet TemucraftLauncher.dll" (or from a test or tool), ProcessPath is the dotnet host, and a self update would
     /// replace dotnet with the launcher.</summary>
@@ -304,8 +332,10 @@ public static class SelfCheck
     /// left out; tests pass their own).
     /// </summary>
     public static async Task<string> UpdateAsync(ServerClient client, Manifest manifest, IProgress<(long Done, long Total)>? progress,
-        CancellationToken token, string? exe = null, Func<CancellationToken, Task<Manifest>>? freshManifest = null)
+        CancellationToken token, string? exe = null, Func<CancellationToken, Task<Manifest>>? freshManifest = null,
+        string? runningVersion = null)
     {
+        runningVersion ??= LauncherInfo.Version;
         exe ??= CurrentExe;
         if (exe is null) throw new InvalidOperationException("The server has no launcher to update to.");
         string fresh = exe + ".new", old = exe + ".old";
@@ -323,6 +353,9 @@ public static class SelfCheck
                 }
             }
             if (current.Launcher is not { } file) throw new InvalidOperationException("The server has no launcher to update to.");
+            // a server that names its launcher's version: only a higher one is downloaded (a rebuild of the same version isn't)
+            if (LauncherVersion.Parse(file.Version) is not null && !LauncherVersion.IsNewer(file.Version, runningVersion))
+                throw new LauncherUpToDateException(runningVersion);
             if (attempt > 1)
                 foreach (string part in new[] { fresh + ".part", fresh + ".part.sha256" })
                     if (File.Exists(part)) File.Delete(part);   // no resume: from zero
@@ -336,7 +369,8 @@ public static class SelfCheck
             catch (InvalidDataException mismatch) when (attempt == 1 && ChecksumMismatch.Is(mismatch))
             {
                 Logger.Warning($"Launcher download: checksum mismatch (expected {ChecksumMismatch.Expected(mismatch)}, got {ChecksumMismatch.Got(mismatch)}, manifest read {read:HH:mm:ss}); " +
-                               "trying once more with manifest.json read again, from zero");
+                               $"waiting {RetryWait.TotalSeconds:0} s, then trying once more with manifest.json read again, from zero");
+                if (RetryWait > TimeSpan.Zero) await Task.Delay(RetryWait, token);   // a release may be swapping the files right now
             }
             catch (InvalidDataException mismatch) when (ChecksumMismatch.Is(mismatch))
             {
@@ -386,11 +420,19 @@ public static class SelfCheck
         catch (Exception e) { Logger.Warning("Couldn't remove the old launcher file", e); }
     }
 
-    public static async Task<bool> MatchesAsync(Manifest manifest, CancellationToken token = default)
+    public static async Task<bool> MatchesAsync(Manifest manifest, CancellationToken token = default) =>
+        !await NewerOnServerAsync(manifest, LauncherInfo.Version, CurrentExe, token);
+
+    /// <summary>Whether the server has a launcher to offer: when the manifest names its version (1.5.3 and later), only
+    /// a higher version than <paramref name="running"/> counts, so a rebuild of the same version is never offered;
+    /// on older servers (no version) a different SHA-256 than <paramref name="exe"/>'s, as before.</summary>
+    public static async Task<bool> NewerOnServerAsync(Manifest manifest, string running, string? exe, CancellationToken token = default)
     {
-        if (manifest.Launcher is null || CurrentExe is null || !File.Exists(CurrentExe))
-            return true;
-        return await Hashing.Sha256Async(CurrentExe, token: token) == manifest.Launcher.Sha256;
+        if (manifest.Launcher is not { } file) return false;
+        if (LauncherVersion.Parse(file.Version) is not null)
+            return LauncherVersion.IsNewer(file.Version, running);
+        if (exe is null || !File.Exists(exe)) return false;
+        return await Hashing.Sha256Async(exe, token: token) != file.Sha256;
     }
 
 }
