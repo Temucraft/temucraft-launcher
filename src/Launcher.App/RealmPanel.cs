@@ -105,6 +105,6 @@ public partial class MainWindow
 
     void OnPlayerMap(object? sender, RoutedEventArgs e)
     {
-        if (_playerMapUrl is not null) OpenUrl(_playerMapUrl.ToString());
+        if (_playerMapUrl is not null) OpenSite(_playerMapUrl.ToString());
     }
 }

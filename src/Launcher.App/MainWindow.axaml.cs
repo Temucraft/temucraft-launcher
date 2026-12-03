@@ -67,7 +67,7 @@ public partial class MainWindow : Window
             {
                 Button link = new() { Content = nav.Name, Classes = { "link" }, FontSize = 12, Padding = new Thickness(6, 0, 0, 0) };
                 SetNavTip(link, nav);
-                link.Click += (_, _) => OpenUrl(nav.Url.ToString());
+                link.Click += (_, _) => OpenSite(nav.Url.ToString());
                 NavLinks.Children.Add(link);
             }
             // the same links under the login (a new player needs Register before they have a login)
@@ -75,7 +75,7 @@ public partial class MainWindow : Window
             {
                 Button link = new() { Content = nav.Name, Classes = { "link" }, FontSize = 12 };
                 SetNavTip(link, nav);
-                link.Click += (_, _) => OpenUrl(nav.Url.ToString());
+                link.Click += (_, _) => OpenSite(nav.Url.ToString());
                 LoginLinks.Children.Add(link);
             }
         }
@@ -2293,6 +2293,23 @@ public partial class MainWindow : Window
     static void OpenUrl(string url)
     {
         try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch (Exception) { }
+    }
+
+    /// <summary>One of the server's websites (the header links, the player map): with the launcher login typed in, the
+    /// server's one-time address opens it already logged in (<see cref="WebLogin"/>, server/web-login.py); without a
+    /// login, or when the server has no web login for that page, the plain address (the site asks for its login).</summary>
+    async void OpenSite(string url)
+    {
+        if (!HaveLogin) { OpenUrl(url); return; }
+        string open = url;
+        try
+        {
+            using ServerClient client = NewClient();
+            using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(6));
+            open = await WebLogin.LinkAsync((form, token) => client.RequestAsync(WebLogin.ServerPath, form, token: token), url, timeout.Token);
+        }
+        catch (Exception error) { Logger.Info($"Web login: {error.Message}", toWindow: false); }
+        OpenUrl(open);
     }
     static void OpenFolder(string folder)
     {

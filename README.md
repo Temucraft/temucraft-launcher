@@ -318,6 +318,46 @@ When talents are added or moved, run `python3 server/talent-trees.py <folder wit
 TalentTab.dbc>` and copy the new `talent-trees.json` to `/etc/temucraft/`. The spec names are English (the server's
 DBC names).
 
+## Web login: the websites open already logged in
+
+The header links (`NAV`: AoWoW, the register page...) and the "Player map" link open the site without the browser's
+username and password prompt, when the launcher login is typed in and the server has `server/web-login.py`:
+
+1. The launcher POSTs `action=link&url=<the page>` to `SERVER_URL/web-login` with the launcher login it already uses
+   for the files and the character summary (Apache checks the IP list and that login first).
+2. For a page on a site in the server's `SITES` list the answer is a one-time address on that site,
+   `https://<site>/temucraft-login#t=<token>`: random (256 bits), single use, 60 seconds. The token is after "#",
+   which browsers never send, so it is in no access log and no Referer. The launcher only opens it when it is on the
+   same site (scheme, host and port) as the page it asked for, and never writes it to its log.
+3. The site's `/temucraft-login` page sends the token to the server once (POST), gets the cookie
+   `TemucraftWeb_<site>` (HttpOnly, SameSite=Lax, Secure, `SESSION_HOURS` long) and opens the page that was asked for.
+4. Apache asks a small helper (a `RewriteMap`) whether the cookie is a live session of that site; if it is, the
+   request goes in without basic auth. Without the cookie, with an old one, or if the helper is down: the username
+   and password prompt as before.
+
+No web-login on the server, a page on another site, or no answer within 6 seconds: the launcher opens the plain
+address. Before the launcher login is typed in (the links under the login), the plain address too.
+
+Server steps (once):
+
+1. `install -d -m 755 /usr/local/lib/temucraft && install -m 755 server/web-login.py /usr/local/lib/temucraft/web-login.py`
+2. `install -m 640 -o root -g www-data server/web-login.env.example /etc/temucraft/web-login.env`, then set `SITES`
+   (for example `aowow=https://<server>:4002/`). The token file goes in `/var/lib/temucraft/` (the same folder as the
+   character tickets; `install -d -o www-data -g www-data -m 700 /var/lib/temucraft` if it isn't there).
+3. The link: `ln -s /usr/local/lib/temucraft/web-login.py /var/www/wow-files/web-login` and the `<Files "web-login">`
+   block of `server/apache-web-login.conf.example` inside the files folder's `<Directory>` block. `upload.py --delete`
+   leaves `web-login` alone (`KEEP_REMOTE`).
+4. Each site's `<VirtualHost>`: the `RewriteMap` lines, the `<RequireAny>` with `Require env TEMUCRAFT_WEB_OK` around
+   the site's current login, and the `/temucraft-login` `ScriptAlias` from the same example (with the site's name).
+5. `a2enmod cgid rewrite headers && apachectl configtest && systemctl reload apache2`.
+6. Check: `sudo -u www-data python3 /usr/local/lib/temucraft/web-login.py --self-test`; in the launcher, click the
+   AoWoW link: the browser opens AoWoW with no prompt. `--sessions` lists the live sessions per site and launcher
+   login, `--revoke [login]` ends them.
+
+A browser trusts the cookie (`Secure`) only over https. With a self-signed certificate the browser still warns once per
+site; a real certificate needs a domain name pointing at the server (then `certbot --apache -d <name>`, free from
+Let's Encrypt, renewed by itself).
+
 ## Shared settings between accounts
 
 On the Game files page, "Keep my settings, key bindings and macros the same on all my accounts on this PC" copies the
@@ -523,7 +563,7 @@ a failure keeps the old file). With `LAUNCHER_SAMPLE_MANIFEST=<path to manifest.
 - `src/Launcher.Core`: manifest, settings, file checks, downloads, game folder, credential store (no UI)
 - `src/Launcher.App`: the window (Avalonia, like Anarres)
 - `tests/Launcher.Core.Tests`: the tests
-- `server/`: `make-manifest.py`, `upload.py`, play tickets, the character summary (`char-summary.py`, `talent-trees.py`) and the Apache examples
+- `server/`: `make-manifest.py`, `upload.py`, play tickets, the character summary (`char-summary.py`, `talent-trees.py`), the web login (`web-login.py`) and the Apache examples
 
 ## Testing mode (server owner only)
 

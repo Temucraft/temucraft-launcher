@@ -87,9 +87,30 @@ List<(string Name, Func<Task> Body)> tests =
     ("Character login: the server's answers, and the request the launcher sends", CharacterLoginAnswers),
     ("Launcher versions: only a higher version is offered or downloaded; the progress words change 4 times a second", LauncherVersionRules),
     ("A file the other install (Live / PTR) already has is linked or copied, not downloaded", OtherInstallReused),
+    ("Web login: the one-time address only for the same site, the plain address otherwise", WebLoginLinks),
 ];
 
 static void Check(bool ok, string what) { if (!ok) throw new Exception(what); }
+
+static async Task WebLoginLinks()
+{
+    Uri page = new("https://db.example.com:4002/?item=19019");
+    string one = "https://db.example.com:4002/temucraft-login#t=" + new string('a', 43);
+    Check(WebLogin.ReadLinkAnswer(page, new(200, $$"""{"url": "{{one}}", "expires": 60}""")) == one, "same site");
+    Check(WebLogin.ReadLinkAnswer(page, new(200, """{"url": "https://evil.example.com:4002/temucraft-login#t=x"}""")) is null, "other host");
+    Check(WebLogin.ReadLinkAnswer(page, new(200, """{"url": "https://db.example.com:4003/temucraft-login#t=x"}""")) is null, "other port");
+    Check(WebLogin.ReadLinkAnswer(page, new(200, """{"url": "http://db.example.com:4002/temucraft-login#t=x"}""")) is null, "other scheme");
+    Check(WebLogin.ReadLinkAnswer(page, new(200, """{"url": "https://me:pw@db.example.com:4002/"}""")) is null, "no user info");
+    Check(WebLogin.ReadLinkAnswer(page, new(404, """{"error": "site"}""")) is null && WebLogin.ReadLinkAnswer(page, new(200, "<html>")) is null, "no link");
+
+    Dictionary<string, string>? sent = null;
+    string got = await WebLogin.LinkAsync((form, _) => { sent = new(form); return Task.FromResult(new ServerAnswer(200, $$"""{"url": "{{one}}"}""")); }, page.ToString());
+    Check(got == one && sent is { } f && f["action"] == "link" && f["url"] == page.ToString(), "asks with action=link and the page");
+    Check(await WebLogin.LinkAsync((_, _) => Task.FromResult(new ServerAnswer(404, """{"error": "site"}""")), page.ToString()) == page.ToString(), "unknown site: plain address");
+    Check(await WebLogin.LinkAsync((_, _) => throw new HttpRequestException("down"), page.ToString()) == page.ToString(), "no answer: plain address");
+    bool asked = false;
+    Check(await WebLogin.LinkAsync((_, _) => { asked = true; return Task.FromResult(new ServerAnswer(200, "{}")); }, "mailto:x@example.com") == "mailto:x@example.com" && !asked, "not http: never asks");
+}
 
 static Task PtrManifestMerge()
 {

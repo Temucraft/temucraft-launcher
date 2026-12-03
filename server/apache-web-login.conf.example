@@ -1,0 +1,78 @@
+# Web login (web-login.py): the launcher opens AoWoW, the register page and the other sites already logged in.
+# Three pieces; the paths, names and addresses below are examples. Needs: a2enmod cgid rewrite headers
+#
+# Install the script once, outside every served folder, executable, and its settings:
+#   install -d -m 755 /usr/local/lib/temucraft
+#   install -m 755 web-login.py /usr/local/lib/temucraft/web-login.py
+#   install -m 640 -o root -g www-data web-login.env.example /etc/temucraft/web-login.env   (then edit SITES)
+#   install -d -o www-data -g www-data -m 700 /var/lib/temucraft
+#   sudo -u www-data python3 /usr/local/lib/temucraft/web-login.py --self-test
+#
+# Tokens never reach a log: the launcher's request and the token page's request carry them in the POST body (Apache
+# does not log bodies), the link the browser opens has the token after "#" (browsers never send that part), and
+# the cookie is not in the default log formats. Don't add %{Cookie}i to a LogFormat, and keep "LogLevel rewrite"
+# below trace2 (higher rewrite traces print the RewriteMap lookups, with the cookie's value).
+
+# ---------------------------------------------------------------------------------------------------------------
+# 1. The link: in the launcher's folder, next to char-summary (inside the same <Directory /var/www/wow-files> block
+#    as server/apache-char-summary.conf.example, so the IP list and the launcher login are checked first).
+#      ln -s /usr/local/lib/temucraft/web-login.py /var/www/wow-files/web-login
+#    (or copy it there as "web-login", mode 755, and copy it again after each update)
+
+<Files "web-login">
+    Options +ExecCGI +FollowSymLinks
+    SetHandler cgi-script
+    Header set Cache-Control "no-store"
+</Files>
+# SetEnv WEB_LOGIN_ENV /etc/temucraft/web-login.env      (only when the settings are somewhere else)
+
+# ---------------------------------------------------------------------------------------------------------------
+# 2. and 3. In each site's <VirtualHost> (here AoWoW on port 4002; the register page gets the same with its own name).
+#    The site keeps its basic auth: a browser with a live web-login cookie is let in without it, everybody else
+#    gets the username and password prompt as today. If the session helper is not running, Apache gets "NULL" for
+#    every cookie and the prompt comes back: nothing opens up by mistake.
+
+<VirtualHost *:4002>
+    # ... the site's own lines (ServerName, DocumentRoot, SSLEngine, certificate) stay as they are ...
+
+    # 3. The session map: Apache starts the helper once and asks it about each request's cookie.
+    #    The user:group at the end is optional in newer Apache 2.4 versions; if "apachectl configtest" refuses the
+    #    line, drop "www-data:www-data" (the helper then runs as Apache's start user and only reads the file).
+    RewriteEngine On
+    RewriteMap temucraftweb_aowow "prg:/usr/bin/python3 /usr/local/lib/temucraft/web-login.py --session-map aowow" www-data:www-data
+    RewriteCond "%{HTTP_COOKIE}" "(?:^|;\s*)TemucraftWeb_aowow=([A-Za-z0-9_-]{40,64})"
+    RewriteCond "${temucraftweb_aowow:%1|NULL}" "=ok"
+    RewriteRule "^" "-" [E=TEMUCRAFT_WEB_OK:1]
+
+    # The site: a live cookie, OR the old checks (IP list and a valid user), whichever passes first.
+    <Location "/">
+        AuthType Basic
+        AuthName "Temucraft"
+        AuthBasicProvider file
+        AuthUserFile /etc/apache2/temucraft.htpasswd
+        <RequireAny>
+            Require env TEMUCRAFT_WEB_OK
+            <RequireAll>
+                <RequireAny>
+                    Require ip 203.0.113.10
+                    Require ip 198.51.100.0/24
+                </RequireAny>
+                Require valid-user
+            </RequireAll>
+        </RequireAny>
+    </Location>
+
+    # 2. The token page: open to everybody (it is how a browser logs in); it only takes a token made for this site.
+    ScriptAlias "/temucraft-login" "/usr/local/lib/temucraft/web-login.py"
+    <Location "/temucraft-login">
+        Require all granted
+        SetEnv TEMUCRAFT_WEB_SITE aowow
+        # SetEnv WEB_LOGIN_ENV /etc/temucraft/web-login.env
+        Header set Cache-Control "no-store"
+        Header set Referrer-Policy "no-referrer"
+    </Location>
+</VirtualHost>
+
+# If the site already uses <Directory> blocks for its login instead of <Location "/">, put the <RequireAny> with
+# "Require env TEMUCRAFT_WEB_OK" there instead, around the lines it has now.
+# Check: apachectl configtest && systemctl reload apache2
