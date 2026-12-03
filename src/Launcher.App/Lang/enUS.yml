@@ -636,3 +636,11 @@ _name: "English"
 "Too many tries. Try again in {0} minute(s).": "Too many tries. Try again in {0} minute(s)."
 "The server can't do this yet.": "The server can't do this yet."
 "Couldn't log in ({0}). Try again, or press Not now.": "Couldn't log in ({0}). Try again, or press Not now."
+
+# Closing the game before an update or a mod switch, crash dumps
+"Close the game": "Close the game"
+"World of Warcraft is running": "World of Warcraft is running"
+"The game keeps its files open, so they can't be changed while it runs. Close it now? Anything not saved in the game (an open chat line, a character you were making) is lost.": "The game keeps its files open, so they can't be changed while it runs. Close it now? Anything not saved in the game (an open chat line, a character you were making) is lost."
+"Close World of Warcraft first, then try again.": "Close World of Warcraft first, then try again."
+"The game is still running. Close it, then try again.": "The game is still running. Close it, then try again."
+"The newest crash report has a crash dump (.dmp file) next to it. The server's admin may ask for it. Open the folder with it?": "The newest crash report has a crash dump (.dmp file) next to it. The server's admin may ask for it. Open the folder with it?"
