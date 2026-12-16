@@ -1553,11 +1553,11 @@ static Task ClientInfoFilters()
         Assert(ClientInfo.IsFilterDriver(filter), "kept the filter driver " + filter);
     foreach (string real in new[] { "Ethernet", "Wi-Fi", "Radmin VPN", "eth0", "en0" })
         Assert(!ClientInfo.IsFilterDriver(real), "dropped " + real);
-    Assert(ClientInfo.Group([("Ethernet", ["192.168.1.150", "2001:8a0::1"]), ("Teredo", []), ("Radmin VPN", ["26.157.96.187"])])
-           == "Ethernet: 192.168.1.150, 2001:8a0::1 | Radmin VPN: 26.157.96.187", "adapter grouping");
-    foreach (string keep in new[] { "192.168.1.150", "26.157.96.187", "2001:8a0:6396:d400:4853:f01a:c9d:3439", "fdfd::1a9d:60bb" })
+    Assert(ClientInfo.Group([("Ethernet", ["192.168.1.150", "2001:db8::1"]), ("Teredo", []), ("Radmin VPN", ["26.0.0.5"])])
+           == "Ethernet: 192.168.1.150, 2001:db8::1 | Radmin VPN: 26.0.0.5", "adapter grouping");
+    foreach (string keep in new[] { "192.168.1.150", "26.0.0.5", "2001:db8:6396:d400:4853:f01a:c9d:3439", "fdfd::1" })
         Assert(ClientInfo.IsUsefulLocal(IPAddress.Parse(keep)), "dropped " + keep);
-    foreach (string drop in new[] { "fe80::8b63:3ebc:dc5b:d70c%17", "169.254.83.107", "2001:0:4625:9800:3c0b:950:ae3e:d1ee", "127.0.0.1", "::1" })
+    foreach (string drop in new[] { "fe80::1%17", "169.254.1.1", "2001:0:4136:e378:8000:63bf:3fff:fdd2", "127.0.0.1", "::1" })
         Assert(!ClientInfo.IsUsefulLocal(IPAddress.Parse(drop)), "kept " + drop);
     return Task.CompletedTask;
 }
