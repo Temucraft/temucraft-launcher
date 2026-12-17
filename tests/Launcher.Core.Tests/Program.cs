@@ -1546,7 +1546,7 @@ static Task LinuxKeyring()
 
 static Task ClientInfoFilters()
 {
-    Assert(ClientInfo.FormatMac([0x02, 0x50, 0x55, 0x6F, 0x87, 0x0E]) == "02:50:55:6F:87:0E", "MAC format");
+    Assert(ClientInfo.FormatMac([0x02, 0x00, 0x5E, 0x10, 0x00, 0x01]) == "02:00:5E:10:00:01", "MAC format");
     Assert(ClientInfo.FormatMac([0, 0, 0, 0, 0, 0, 0, 0xE0]) is null, "a tunnel's 8-byte address was kept");
     Assert(ClientInfo.FormatMac(new byte[6]) is null, "an empty MAC was kept");
     foreach (string filter in new[] { "Radmin VPN-WFP Native MAC Layer LightWeight Filter-0000", "Ethernet-Npcap Packet Driver (NPCAP)-0000", "Ethernet-QoS Packet Scheduler-0000", "Ethernet-WFP 802.3 MAC Layer LightWeight Filter-0000" })

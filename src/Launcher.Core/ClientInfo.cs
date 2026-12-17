@@ -132,7 +132,7 @@ public static class ClientInfo
     public static string Group(IEnumerable<(string Name, string[] Values)> adapters) =>
         string.Join(AdapterSeparator, adapters.Where(a => a.Values.Length > 0).Select(a => $"{a.Name}: {string.Join(", ", a.Values)}"));
 
-    /// <summary>A real 6-byte hardware address as 02:50:55:6F:87:0E; null for tunnels and empty ones.</summary>
+    /// <summary>A real 6-byte hardware address as 02:00:5E:10:00:01; null for tunnels and empty ones.</summary>
     public static string? FormatMac(byte[] bytes) =>
         bytes.Length == 6 && bytes.Any(b => b != 0) ? string.Join(":", bytes.Select(b => b.ToString("X2"))) : null;
 
